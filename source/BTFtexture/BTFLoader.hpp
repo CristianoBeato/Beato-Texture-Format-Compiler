@@ -19,50 +19,54 @@
 ===============================================================================================
 */
 
-#ifndef __BTF_LOADER_HPP__
-#define __BTF_LOADER_HPP__
+#pragma once
 
-class BTFTexture
+namespace BTF
 {
-public:
-    BTFTexture( void );
-    ~BTFTexture( void );
 
-    std::shared_ptr<gli::texture>   GetTexture( void ) const noexcept;
-    bool                            SetTexture( const std::shared_ptr<gli::texture> &in_source );     
+    enum class Result 
+    {
+        SUCCESS = 0,
+        FILENOTFOUND,
+        INVALIDMAGIC,
+        UNSUPPORTEDFORMAT,
+        CORRUPTEDDATA
+    };
 
-protected:
-    std::string                     m_name;
-    BTF_Header_t                    m_header;
-    BTF_Footer_t                    m_footer;
-    std::vector<BTF_SubImage_t>     m_subimages;
-    void*                           m_pixelBuffer;
+    class Texture 
+    {
+    public:
+        Texture( void ) = default;
+        virtual ~Texture( void );
 
-    void    Clear( void );
+        // Importação e Exportação
+        Result LoadFromFile(const std::string& filepath);
+        Result SaveToFile(const std::string& filepath) const;
+
+        // Criação programática (usado pelo seu conversor)
+        void Create(TextureType type, PixelFormat format, uint32_t w, uint32_t h, uint32_t d = 1, uint16_t layers = 1, uint16_t mips = 1);
+
+        // Getters limpos
+        uint32_t GetWidth( void ) const { return m_header.width; }
+        uint32_t GetHeight( void ) const { return m_header.height; }
+        uint32_t GetDepth( void ) const { return m_header.depth; }
+        uint16_t GetLayers( void ) const { return m_header.layers; }
+        uint16_t GetMips( void ) const { return m_header.mips; }
+        TextureType GetType( void ) const { return UnpackType(m_header.flags); }
+        PixelFormat GetFormat( void ) const { return UnpackFormat(m_header.flags); }
+
+        // Acesso direto aos pixels (C++20 std::span evita cópias)
+        std::span<const uint8_t> GetPixelData( void ) const { return m_data; }
+        std::span<uint8_t> GetMutablePixelData( void ) { return m_data; }
+
+        // Calcula o offset de um Mip/Layer específico para upload na GPU
+        size_t GetSubresourceOffset( uint16_t mip, uint16_t layer = 0) const;
+
+    private:
+        bool ValidateHeader( void ) const;
+
+        Header_s m_header{};
+        std::vector<uint8_t> m_data;
+    };
+
 };
-
-class BTFWriter : public BTFTexture
-{
-public:
-    BTFWriter( void );
-    ~BTFWriter( void );
-
-    bool    Save( const std::string &in_path );
-
-private:
-    SDL::IO::Stream     m_writeStream;
-};
-
-class BTFLoader : public BTFTexture
-{
-public:
-    BTFLoader( void );
-    ~BTFLoader( void );
-
-    bool    Load( const std::string &in_path );
-
-private:
-    SDL::IO::Stream     m_readStream;
-};
-
-#endif //!__BTF_LOADER_HPP__
