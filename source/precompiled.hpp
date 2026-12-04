@@ -22,6 +22,12 @@
 #ifndef __PRECOMPILED_HPP__
 #define __PRECOMPILED_HPP__
 
+#include <cstdint>  // int16_t uint16_t int32_t uint32_t 
+#include <cstdarg>
+#include <queue>
+#include <memory>
+#include <vector>
+
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_window.hpp>
 #include <SDL3/SDL_iostream.hpp>

@@ -22,8 +22,8 @@
 #include "precompiled.hpp"
 #include "BTFLoader.hpp"
 
-#include <iostream>
-#include <SDL3/SDL.h>
+#include <zlib.h>
+#include <SDL3/SDL_iostream.h>
 
 // alignment DEVE ser potência de 2 
 constexpr uint32_t Align(uint32_t value, uint32_t alignment) { return (value + alignment - 1) & ~(alignment - 1); }
@@ -49,515 +49,205 @@ static uint64_t CRC64(const void* data, size_t size)
     return crc ^ 0xFFFFFFFFFFFFFFFFULL;
 }
 
-static inline bool GLI_IsRGB( const gli::format in_format )
+class StaticStream
 {
-    switch ( in_format )
+public:
+    StaticStream( const char* in_path, const char* in_mode ) : m_fstream( nullptr )
     {
-    // non compressed
-    case gli::FORMAT_R8_SRGB_PACK8:
-    case gli::FORMAT_RG8_SRGB_PACK8:
-    case gli::FORMAT_RGB8_SRGB_PACK8:
-    case gli::FORMAT_RGBA8_SRGB_PACK8:
-    case gli::FORMAT_RGBA8_SRGB_PACK32:
-    // compressed
-    case gli::FORMAT_RGB_DXT1_SRGB_BLOCK8:
-    case gli::FORMAT_RGBA_DXT1_SRGB_BLOCK8:
-    case gli::FORMAT_RGBA_DXT5_SRGB_BLOCK16:
-    case gli::FORMAT_RGBA_ETC2_SRGB_BLOCK16:
-    case gli::FORMAT_RGBA_BP_SRGB_BLOCK16:
-        return true;
+        m_fstream = SDL_IOFromFile( in_path, in_mode );
+    }
 
-    default:
-        break;
-    };
+    ~StaticStream( void )
+    {
+        if( m_fstream )
+        {
+            SDL_CloseIO( m_fstream );
+            m_fstream = nullptr;
+        }
+    }
 
-    return false;
-}
+    inline size_t Read( void* in_data, const size_t in_size )
+    {
+        return SDL_ReadIO( m_fstream,  in_data, in_size );
+    }
 
-static inline  gli::target GliTextureTarget( const uint32_t in_flags )
+    inline size_t Write( const void* out_data, const size_t in_size ) 
+    {
+        return SDL_WriteIO( m_fstream, out_data, in_size );
+    }
+
+    inline operator bool( void ) const 
+    {
+        return m_fstream != nullptr;
+    }
+
+private:
+    SDL_IOStream*   m_fstream;
+
+    // Local stream class can't be copied  
+    StaticStream( const StaticStream& ) = delete;
+    StaticStream operator = ( const StaticStream& ) = delete;
+};
+
+BTF::Result BTF::Texture::LoadFromFile( const char* in_filepath )
 {
-    /// check if are a image array
-    if ( ( in_flags & ARRAY ) == ARRAY )
+    Header_s tempHeader{};
+    StaticStream file = StaticStream( in_filepath, "rb" );
+
+    // check if not fail to open file 
+    if( !file )
+        return Result::FILE_NOT_FOUND;
+
+    /// try read the file header
+    auto header_len = file.Read( reinterpret_cast<bytes>(&tempHeader), sizeof(Header_s));
+    if( header_len != sizeof(Header_s) ) 
+        return Result::CORRUPTED_DATA;
+
+    if ( tempHeader.magic != MAGIC_NUMBER )
+        return Result::INVALID_MAGIC;
+
+    m_header = tempHeader;
+    if (!ValidateHeader()) 
     {
-        if ( ( in_flags & IMAGE1D ) == IMAGE1D )
-            return gli::TARGET_1D_ARRAY;
-        else if ( ( in_flags & IMAGE2D ) == IMAGE2D )
-            return gli::TARGET_2D_ARRAY;
-        else if ( ( ( in_flags & CUBEMAP ) == CUBEMAP ) )
-            return gli::TARGET_CUBE_ARRAY;
+        m_header = Header_s{}; // Reseta em caso de falha
+        return Result::UNSUPPORTED_FORMAT;
+    }
+
+    // if are compressed data
+    m_data.resize( m_header.dataSize );
+    if (( m_header.flags & static_cast<uint32_t>( Properties_t::COMPRESSED ) ) == static_cast<uint32_t>( Properties_t::COMPRESSED ) )
+    {
+        uint64_t compressedSize = 0;
+        std::vector<byte> compresseddata;
+        
+        /// the first 64 bytes of the data are the compressed size
+        auto cmpslen = file.Read( &compressedSize, sizeof(uint64_t) );
+        if( cmpslen != sizeof( uint64_t ) ||  compressedSize == 0 )
+        {
+            m_data.clear();
+            return Result::CORRUPTED_DATA;
+        }
+
+        compresseddata.resize( compressedSize );
+        cmpslen = file.Read( compresseddata.data(), compressedSize );
+
+        /// decompress file source 
+        uLongf destlen = m_header.dataSize;
+        int result = uncompress2( m_data.data(), &destlen, compresseddata.data(), &compressedSize );
+        if ( result != Z_OK )
+        {
+            m_data.clear();
+            return Result::CORRUPTED_DATA;
+        }
     }
     else
     {
-        if ( ( in_flags & IMAGE1D ) == IMAGE1D )
-            return gli::TARGET_1D;
-        else if ( ( in_flags & IMAGE2D ) == IMAGE2D )
-            return gli::TARGET_2D;
-        else if( ( in_flags & IMAGE3D ) == IMAGE3D )
-            return gli::TARGET_3D;
-        else if ( ( ( in_flags & CUBEMAP ) == CUBEMAP ) )
-            return gli::TARGET_CUBE;
-    }
-
-    /// todo: thow a error 
-    return gli::TARGET_1D;
-};
-
-uint32_t TextureTypeFlags( const gli::target in_target )
-{
-    uint32_t flags = 0;
-
-    switch (in_target)
-    {    
-    case gli::TARGET_1D:
-        flags = IMAGE1D;
-        break;
-
-    case gli::TARGET_1D_ARRAY:
-        flags = IMAGE1D | ARRAY;
-        break;
-
-    case gli::TARGET_2D:
-        flags = IMAGE2D;
-        break;
-
-    case gli::TARGET_2D_ARRAY:
-        flags = IMAGE2D | ARRAY;
-        break;
-
-    case gli::TARGET_3D:
-        flags = IMAGE3D;
-        break;
-
-    case gli::TARGET_CUBE:
-        flags = CUBEMAP;
-        break;
-
-    case gli::TARGET_CUBE_ARRAY:
-        flags = CUBEMAP | ARRAY;
-        break;
-
-    default:
-        break;
-    }
-
-    return flags;
-}
-
-static inline format_t GliFormatToBTF( const gli::format in_gliFormat )
-{
-    format_t f;
-    switch ( in_gliFormat )
-    {
-
-        /// 8 bit red 
-        case gli::FORMAT_R8_UNORM_PACK8:
-        case gli::FORMAT_R8_SRGB_PACK8:
-            f = FORMAT_RED8U;
-            break;
-            
-        /// 16 bit red
-        case gli::FORMAT_R16_UNORM_PACK16:
-            f = FORMAT_RED16U;
-            break;
-
-        /// 8 bit red green 
-        case gli::FORMAT_RG8_SNORM_PACK8:
-        case gli::FORMAT_RG8_SRGB_PACK8:
-            f = FORMAT_RG8U;
-            break;
-
-        case gli::FORMAT_RG16_SNORM_PACK16:
-            f = FORMAT_RG16U;
-            break;
-            
-        case gli::FORMAT_RGBA8_UNORM_PACK8:
-        case gli::FORMAT_RGBA8_SRGB_PACK8:
-            f = FORMAT_RGBA8U;
-            break;
-
-        case gli::FORMAT_RGBA16_SNORM_PACK16:
-            f = FORMAT_RGBA16U;
-            break;
-
-        case gli::FORMAT_RGBA16_SFLOAT_PACK16:
-            f = FORMAT_RGBA16F;
-            break;
-
-        case gli::FORMAT_RGBA32_UINT_PACK32:
-            f = FORMAT_RGBA32U;
-            break;
-
-        case gli::FORMAT_RGBA32_SFLOAT_PACK32:
-            f = FORMAT_RGBA32F;
-            break;
-
-        case gli::FORMAT_RGB_DXT1_UNORM_BLOCK8:
-        case gli::FORMAT_RGB_DXT1_SRGB_BLOCK8:
-            f = FORMAT_BC1;
-            break;
-
-        case gli::FORMAT_RGBA_DXT5_UNORM_BLOCK16:
-        case gli::FORMAT_RGBA_DXT5_SRGB_BLOCK16:
-            f = FORMAT_BC3;
-            break;
-
-        case gli::FORMAT_RG_ATI2N_UNORM_BLOCK16:
-            f = FORMAT_BC5;
-            break;
-
-        case gli::FORMAT_RGBA_BP_UNORM_BLOCK16:
-        case gli::FORMAT_RGBA_BP_SRGB_BLOCK16:
-            f = FORMAT_BC7;
-            break;
-
-        case gli::FORMAT_RGB_BP_SFLOAT_BLOCK16:
-            f = FORMAT_BC6H;
-            break;
-
-        case gli::FORMAT_RGBA_ETC2_UNORM_BLOCK8:
-        case gli::FORMAT_RGBA_ETC2_SRGB_BLOCK8:
-            f = FORMAT_ETC2;
-            break;
-
-        case gli::FORMAT_RG_EAC_UNORM_BLOCK16:
-            f = FORMAT_EAC;
-            break;    
-    default:
-        break;
-    }
-
-    return f;
-} 
-
-static inline gli::format BTFFormatToGLI( const format_t in_brfFormat, const bool in_SRGB )
-{
-    gli::format f;
-    switch ( in_brfFormat )
-    {
-        case FORMAT_RED8U:
-            f = ( in_SRGB ) ? gli::FORMAT_R8_SRGB_PACK8 : gli::FORMAT_R8_UNORM_PACK8;
-            break;
-
-        case FORMAT_RED16U:
-            f = gli::FORMAT_R16_UNORM_PACK16;
-            break;
-
-        case FORMAT_RG8U:
-            f = ( in_SRGB ) ? gli::FORMAT_RG8_SRGB_PACK8 : gli::FORMAT_RG8_UNORM_PACK8;
-            break;
-
-        case FORMAT_RG16U:
-            f = gli::FORMAT_RG16_UNORM_PACK16;
-            break;
-
-        case FORMAT_RGBA8U:
-            f = ( in_SRGB ) ? gli::FORMAT_RGBA8_SRGB_PACK8 : gli::FORMAT_RGBA8_UNORM_PACK8;
-            break;
-
-        case FORMAT_RGBA16U:
-            f = gli::FORMAT_RGBA16_UNORM_PACK16;
-            break;
-
-        case FORMAT_RGBA16F:
-            f = gli::FORMAT_RGBA16_SFLOAT_PACK16;
-            break;
-
-        case FORMAT_RGBA32U:
-            f = gli::FORMAT_RGBA32_UINT_PACK32;
-            break;
-
-        case FORMAT_RGBA32F:
-            f = gli::FORMAT_RGBA32_SFLOAT_PACK32;
-            break;
-
-        case FORMAT_BC1:
-            f = ( in_SRGB ) ? gli::FORMAT_RGB_DXT1_SRGB_BLOCK8 : gli::FORMAT_RGB_DXT1_UNORM_BLOCK8; 
-            break;
-
-        case FORMAT_BC3:
-            f = ( in_SRGB ) ? gli::FORMAT_RGBA_DXT5_SRGB_BLOCK16 : gli::FORMAT_RGBA_DXT5_UNORM_BLOCK16;
-            break;
-
-        case FORMAT_BC5:
-            f = gli::FORMAT_RG_ATI2N_UNORM_BLOCK16;
-            break;
-
-        case FORMAT_BC7:
-             f = ( in_SRGB ) ? gli::FORMAT_RGBA_BP_SRGB_BLOCK16 : gli::FORMAT_RGBA_BP_UNORM_BLOCK16;
-            break;
-
-        case FORMAT_BC6H:
-            f = gli::FORMAT_RGB_BP_SFLOAT_BLOCK16;
-            break;
-
-        case FORMAT_ETC2:
-            f = ( in_SRGB ) ? gli::FORMAT_RGBA_ETC2_SRGB_BLOCK8 : gli::FORMAT_RGBA_ETC2_UNORM_BLOCK8;
-            break;
-
-        case FORMAT_EAC:
-            f = gli::FORMAT_RG_EAC_UNORM_BLOCK16;
-            break;
-    
-    default:
-        break;
-    }
-
-    return f;
-}
-
-BTFTexture::BTFTexture( void ) : m_pixelBuffer( nullptr )
-{
-}
-
-BTFTexture::~BTFTexture( void )
-{
-}
-
-std::shared_ptr<gli::texture> BTFTexture::GetTexture(void) const noexcept
-{
-    uint32_t                        index = 0;
-    gli::target                     target;
-    gli::format                     format;
-    gli::texture::extent_type       extent;   
-    size_t                          layers;
-    size_t                          faces = 1;
-    size_t                          levels;
-    std::shared_ptr<gli::texture>   texture;
-    
-    /// get texture target
-    target = GliTextureTarget( m_header.imageFlags );
-
-    /// get texel format
-    format = BTFFormatToGLI( ( format_t )m_header.pixelFormat, ( ( m_header.imageFlags ) == SRGB ) );
-
-    /// get the image base bounds
-    if ( ( m_header.imageFlags & IMAGE1D ) == IMAGE1D )
-    {
-        extent.x = m_subimages[0].width;
-        extent.y = 1;
-        extent.z = 1;
-    }
-    else if ( ( m_header.imageFlags & IMAGE2D ) == IMAGE2D )
-    {
-        extent.x = m_subimages[0].width;
-        extent.y = m_subimages[0].height;
-        extent.z = 1;
-    }
-    else if ( ( m_header.imageFlags & IMAGE3D ) == IMAGE3D )
-    {
-        extent.x = m_subimages[0].width;
-        extent.y = m_subimages[0].height;
-        extent.z = m_subimages[0].depth;
-    }
-    else if ( ( m_header.imageFlags & CUBEMAP ) == CUBEMAP )
-    {
-        faces = 6;
-        extent.x = m_subimages[0].width;
-        extent.y = m_subimages[0].width;
-        extent.z = 1;
-    }
-
-    /// if is a multi layer texture
-    if ( ( m_header.imageFlags & ARRAY ) == ARRAY )
-        layers = m_header.layerCount;
-
-    /// mip map level number
-    levels = m_header.mipCount;
-
-    /// Create texture objec and alloc memory
-    texture = std::make_shared<gli::texture>( target, format, extent, layers, faces, levels );
-    
-    for (uint32_t face  = 0; face  < faces; ++face)
-    {
-        for (uint32_t layer = 0; layer < layers; ++layer)
+        auto pixbuff_len = file.Read( reinterpret_cast<bytes>(m_data.data()), m_header.dataSize );
+        if ( static_cast<uint64_t>( pixbuff_len ) != m_header.dataSize )
         {
-            for (uint32_t mip   = 0; mip   < levels; ++mip)
-            {
-                const BTF_SubImage_t& si = m_subimages[index++];
-                // copy image content
-                std::memcpy( texture->data(layer, face, mip), static_cast<bytes>( m_pixelBuffer ) + si.offset - m_header.pixelDataOffset, si.size );
-            }
+            m_data.clear();
+            return Result::CORRUPTED_DATA;
         }
     }
 
-    return texture;
-}
-
-bool BTFTexture::SetTexture( const std::shared_ptr<gli::texture> &in_source )
-{
-    uint32_t index = 0;
-    uint32_t pixelOffset = 0;
-
-    if ( !in_source )
-        return false;
-
-    Clear();
-
-    /// prepare BTF Header
-    m_header.magic = BTF_MAGIC;
-    m_header.version = BTF_VERSION;
-    m_header.headerSize = BTF_HEADER_SIZE;
-    m_header.imageFlags = 0;
-    m_header.layerCount = static_cast<uint16_t>( in_source->faces() * in_source->layers() );
-    m_header.mipCount   = static_cast<uint16_t>( in_source->levels() );
-    m_header.dataAlignment = 256;
-    
-    /// set the texture target type
-    m_header.imageFlags = TextureTypeFlags( in_source->target() );
-    
-    /// get the texel format 
-    m_header.pixelFormat = GliFormatToBTF( in_source->format() );
-
-    ///
-    if ( GLI_IsRGB( in_source->format() ) )
-        m_header.imageFlags |= SRGB;    // sRGB colors 
-    
-    // prepare subimage array 
-    m_subimages.resize( m_header.layerCount * m_header.mipCount );
-
-    m_header.subImageTableOffset = BTF_HEADER_SIZE;
-    m_header.pixelDataOffset = Align( m_header.subImageTableOffset + m_subimages.size() * BTF_SUBIMAGE_SIZE, m_header.dataAlignment );
-    m_header.pixelBufferSize = in_source->size();
-
-    /// from file start offset of the pixel buffer
-    pixelOffset = m_header.pixelDataOffset;
-    for (uint32_t face  = 0; face  < in_source->faces(); ++face)
+    if( ( m_header.flags & static_cast<uint32_t>( Properties_t::HAVE_HASH ) ) == static_cast<uint32_t>( Properties_t::HAVE_HASH ) || 
+        ( m_header.flags & static_cast<uint32_t>( Properties_t::HAVE_COMENT ) ) == static_cast<uint32_t>( Properties_t::HAVE_COMENT ))
     {
-        for (uint32_t layer = 0; layer < in_source->layers(); ++layer)
+        file.Read( reinterpret_cast<bytes>(&m_footer), sizeof(m_footer));
+        if ( ( m_header.flags & static_cast<uint32_t>( Properties_t::HAVE_HASH ) ) == static_cast<uint32_t>( Properties_t::HAVE_HASH ) )
         {
-            for (uint32_t mip   = 0; mip   < in_source->levels();  ++mip)
-            {
-                auto extent = in_source->extent( mip );
-                size_t size = in_source->size( mip );
-            
-                pixelOffset = Align( pixelOffset, m_header.dataAlignment );
-            
-                auto& si    = m_subimages[index++];
-                si.width    = extent.x;
-                si.height   = extent.y;
-                si.depth    = extent.z;
-                si.offset   = pixelOffset;
-                si.size     = static_cast<uint32_t>( size );
-                pixelOffset += si.size;
-            }
+            auto crcsum = CRC64( m_data.data(), m_data.size() );
+            if( crcsum != m_footer.contentHash )
+                return Result::CORRUPTED_DATA;
         }
-    }
 
-    /// get the pixel buffer size
-    m_header.pixelBufferSize = pixelOffset - m_header.pixelDataOffset;
-    m_pixelBuffer = SDL_aligned_alloc( m_header.dataAlignment, m_header.pixelBufferSize );
-
-    index = 0;
-    for ( uint32_t face = 0; face  < in_source->faces(); ++face)
-    {
-        for ( uint32_t layer = 0; layer < in_source->layers(); ++layer)
+        if( ( m_header.flags & static_cast<uint32_t>( Properties_t::HAVE_COMENT ) ) == static_cast<uint32_t>( Properties_t::HAVE_COMENT ) && m_footer.nameLegent > 0 )
         {
-            for ( uint32_t mip = 0; mip < in_source->levels(); ++mip)
-            {
-                auto& si = m_subimages[index++];
-                const void* data = in_source->data( layer, face, mip );
-                /// copy image level to the pixel buffer 
-                std::memcpy( static_cast<bytes>( m_pixelBuffer ) + ( si.offset - m_header.pixelDataOffset ) , data, si.size );
-            }
+            m_comments.resize( m_footer.nameLegent );
+            file.Read( m_comments.data(), m_footer.nameLegent );
         }
+
+        // TODO: Read comment string 
     }
 
-    return true;
+    return Result::SUCCESS;
 }
 
-void BTFTexture::Clear(void)
+BTF::Result BTF::Texture::SaveToFile(const char *in_filepath) const
 {
-    if ( m_pixelBuffer !=  nullptr )
+    StaticStream file = StaticStream( in_filepath, "rb" );
+
+    // check if not fail to open file 
+    if( !file )
+        return Result::FILE_NOT_FOUND;    
+
+    // Just Write the header
+    auto headerlen = file.Write( reinterpret_cast<const byte*>(&m_header), sizeof(Header_s));
+    if( headerlen != sizeof(Header_s) )
+        return Result::CORRUPTED_DATA; // somenthing gone wrong
+
+    if (( m_header.flags & static_cast<uint32_t>( Properties_t::COMPRESSED ) ) == static_cast<uint32_t>( Properties_t::COMPRESSED ) )
     {
-        SDL_aligned_free( m_pixelBuffer );
-        m_pixelBuffer = nullptr;
+        // Calcula o tamanho máximo necessário para o buffer comprimido
+        uLong compressedSize = compressBound( m_header.dataSize );
+
+        std::vector<byte> compressedData(compressedSize);
+
+        ///Compress pixel buffer to the best zlib compression
+        int result = compress2( 
+            compressedData.data(),                           // out compressed data
+            &compressedSize,                                 // out compressed data size
+            reinterpret_cast<const Bytef*>( m_data.data() ), // input uncompressed data
+            m_header.dataSize,                               // input uncompressed data size
+            Z_BEST_COMPRESSION );                            // compression level
+        
+        /// check for zlib erros
+        if (result != Z_OK) 
+            return Result::CORRUPTED_DATA;
+    
+        // first 64 bytes of the data are the size of the compressed data
+        file.Write( static_cast<const byte*>( &(static_cast<uint64_t>( compressedSize ))), sizeof(uint64_t) );
+        file.Write( compressedData.data(), compressedSize );
     }
+    else
+    {
+        auto datalen = file.Write( static_cast<const byte*>(m_data.data()), m_header.dataSize );
+        if( datalen != m_header.dataSize )
+            return Result::CORRUPTED_DATA; // somenthing gone wrong    
+    }
+
+
+    if( ( m_header.flags & static_cast<uint32_t>( Properties_t::HAVE_HASH | Properties_t::HAVE_COMENT ) ) != 0 ) 
+    {
+        file.Write( reinterpret_cast<const byte*>( &m_footer ), sizeof( Footer_s) );
+
+        if( m_header.flags & static_cast<uint32_t>( Properties_t::HAVE_COMENT ) ) == static_cast<uint32_t>( Properties_t::HAVE_COMENT )
+            file.Write( m_comments.data(), m_footer.nameLen );   
+    }
+
+
+
+    return file.good() ? Result::Success : Result::CorruptedData;
 }
 
-BTFWriter::BTFWriter( void ) : BTFTexture()
+bool BTF::Texture::ValidateHeader(void) const
 {
-}
-
-BTFWriter::~BTFWriter( void )
-{
-    Clear();
-}
-
-bool BTFWriter::Save( const std::string &in_path )
-{
-    if ( !m_writeStream.FromFile( in_path.c_str(), "wb" ) )
+    if (    m_header.width == 0 || 
+            m_header.height == 0 ||
+            m_header.depth == 0 ) 
         return false;
 
-    ///
-    /// write the header
-    m_writeStream.Write( &m_header, sizeof( m_header ) );
-
-    ///
-    /// write the subimage headers
-    m_writeStream.Write( m_subimages.data(), m_subimages.size() * BTF_SUBIMAGE_SIZE );
-
-    ///
-    /// Padding till pixelDataOffset
-    m_writeStream.Seek( m_header.pixelDataOffset, SDL_IO_SEEK_SET );
-
-    ///
-    /// write pixel buffer
-    m_writeStream.Write( m_pixelBuffer, m_header.pixelBufferSize );
-
-    ///
-    /// hash pixel buffer 
-    m_footer.contentHash = CRC64( m_pixelBuffer, m_header.pixelBufferSize );
-
-    ///
-    /// write footer 
-    m_writeStream.Write( &m_footer, sizeof( m_footer ) );
+    if (    m_header.layers == 0 ||
+            m_header.mips == 0) 
+            return false;
     
-    return true;
-}
-
-BTFLoader::BTFLoader( void ) : BTFTexture()
-{
-}
-
-BTFLoader::~BTFLoader( void )
-{
-}
-
-bool BTFLoader::Load(const std::string &in_path)
-{
-    /// open the file
-    if ( !m_readStream.FromFile( in_path.c_str(), "rb" ) )
+    auto fmt = GetFormat();
+    if ( fmt == PixelFormat_t::UNKNOWN || fmt > PixelFormat_t::EAC ) 
         return false;
 
-    // get the file header 
-    if( m_readStream.Read( &m_header, sizeof( BTF_Header_t ) != sizeof( BTF_Header_t ) ) )
+    auto type = GetType(); 
+    if ( type  == TextureType_t::CUBEMAP && m_header.layers != 6 ) 
         return false;
 
-    // not a valid BTF
-    if ( m_header.magic != BTF_MAGIC )
-        return false;
-
-    if ( m_header.headerSize != BTF_HEADER_SIZE )
-        return false;
-
-    // unsuported version
-    if ( m_header.version < BTF_VERSION || m_header.version > BTF_VERSION )
-        return false;
-    
-    // get the number of subimages  
-    m_subimages.resize( m_header.layerCount * m_header.mipCount );
-    
-    /// read subimage array
-    m_readStream.Read( m_subimages.data(), m_subimages.size() * BTF_SUBIMAGE_SIZE );
-
-    /// read pixel data
-    m_pixelBuffer = std::malloc( m_header.pixelBufferSize );
-    m_readStream.Read( m_pixelBuffer, m_header.pixelBufferSize );
-
-    /// reader footer
-    m_readStream.Read( &m_footer, sizeof( BTF_Footer_t ) );
-
-    // TODO: CRC64
-    
     return true;
 }

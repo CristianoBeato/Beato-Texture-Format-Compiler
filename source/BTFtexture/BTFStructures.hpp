@@ -31,48 +31,48 @@ namespace BTF
     /// @brief BTF Texture Type 
     enum class TextureType_t : uint8_t 
     {
-        TEXTURE_INVALID = 0,
-        TEXTURE_1D,
-        TEXTURE_2D,
-        TEXTURE_2D_ARRAY,
-        TEXTURE_3D,             
-        TEXTURE_CUBEMAP,
-        TEXTURE_CUBEMAP_ARRAY = 6
+        INVALID = 0u,
+        1D,
+        2D,
+        2D_ARRAY,
+        3D,             
+        CUBEMAP,
+        CUBEMAP_ARRAY
     };
 
     enum class PixelFormat_t : uint8_t 
     {
-        FORMAT_UNKNOWN = 0,
+        UNKNOWN = 0u,
      
         // nom compressed 
-        FORMAT_RED8U,       // 8  bits unsigned 1 component ( red only ) ( Suport sRGB )
-        FORMAT_RED16U,      // 16 bits unsigned 1 component ( red only ) 
-        FORMAT_RG8U,        // 8  bits unsigned 2 components ( red green ) ( Suport sRGB )
-        FORMAT_RG16U,       // 16 bits unsigned 2 components ( red green ) 
-        FORMAT_RGBA8U,      // 8  bits unsigned 4 components ( RGB + Alpha ) ( Suport sRGB )
-        FORMAT_RGBA16U,     // 16 bits unsigned 4 components ( RGB + Alpha )
-        FORMAT_RGBA16F,     // 16 bits half float 4 components ( RGB + Alpha )
-        FORMAT_RGBA32U,     // 32 bits unsigned 4 components ( RGB + Alpha )
-        FORMAT_RGBA32F,     // 32 bits true float 4 components ( RGB + Alpha )
+        RED8U,       // 8  bits unsigned 1 component ( red only ) ( Suport sRGB )
+        RED16U,      // 16 bits unsigned 1 component ( red only ) 
+        RG8U,        // 8  bits unsigned 2 components ( red green ) ( Suport sRGB )
+        RG16U,       // 16 bits unsigned 2 components ( red green ) 
+        RGBA8U,      // 8  bits unsigned 4 components ( RGB + Alpha ) ( Suport sRGB )
+        RGBA16U,     // 16 bits unsigned 4 components ( RGB + Alpha )
+        RGBA16F,     // 16 bits half float 4 components ( RGB + Alpha )
+        RGBA32U,     // 32 bits unsigned 4 components ( RGB + Alpha )
+        RGBA32F,     // 32 bits true float 4 components ( RGB + Alpha )
 
         // compressed 
-        FORMAT_BC1,         // 4 bits per pixel (bpp), 4×4 block, RGB (no Alpha), 6:1 compression ratio ( DXT1 ) ( Suport sRGB )
-        FORMAT_BC3,         // 8 bits per pixel (bpp), 4×4 block, RGBA, high quality Alpha (interpolated) ( DXT5 ) ( Suport sRGB )
-        FORMAT_BC5,         // 8 bits per pixel (bpp), 4×4 block, 2 components ( RG ), ideal for Normal Maps ( RGTC2 ) 
-        FORMAT_BC7,         // 8 bits per pixel (bpp), 4×4 block, high quality RGBA, reduces artifacts in gradients ( BPTC ) ( Suport sRGB )
-        FORMAT_BC6H,        // 8 bits per pixel (bpp), 4×4 block, RGB Half Float ( HDR support )
-        FORMAT_ETC2,        // 8 bits per pixel (bpp), 4×4 block, 4 components ( RGBA ) ( Suport sRGB )
-        FORMAT_EAC,         // 8 bits per pixel (bpp), 4×4 block, 2 components ( RG ), high precision (11 bits per channel)
+        BC1,         // 4 bits per pixel (bpp), 4×4 block, RGB (no Alpha), 6:1 compression ratio ( DXT1 ) ( Suport sRGB )
+        BC3,         // 8 bits per pixel (bpp), 4×4 block, RGBA, high quality Alpha (interpolated) ( DXT5 ) ( Suport sRGB )
+        BC5,         // 8 bits per pixel (bpp), 4×4 block, 2 components ( RG ), ideal for Normal Maps ( RGTC2 ) 
+        BC7,         // 8 bits per pixel (bpp), 4×4 block, high quality RGBA, reduces artifacts in gradients ( BPTC ) ( Suport sRGB )
+        BC6H,        // 8 bits per pixel (bpp), 4×4 block, RGB Half Float ( HDR support )
+        ETC2,        // 8 bits per pixel (bpp), 4×4 block, 4 components ( RGBA ) ( Suport sRGB )
+        EAC,         // 8 bits per pixel (bpp), 4×4 block, 2 components ( RG ), high precision (11 bits per channel)
         
-        FORMAT_COUNT,
+        COUNT,
     };
 
-    inline constexpr uint32_t PIXEL_FORMAT_BITFIELD = 9;    
-    enum class Properties_t : uint32_t 
+    enum Properties_t : uint32_t 
     {
-        PROPERTIES_SRGB         = 1 << 12, // sRGB curve
-        PROPERTIES_COMPRESSED   = 1 << 13, // zip suport 
-        PROPERTIES_HAVE_CRCHASH = 1 << 14,
+        SRGB        = 1u << 12, // sRGB curve
+        COMPRESSED  = 1u << 13, // zip suport 
+        HAVE_HASH   = 1u << 14, // 
+        HAVE_COMENT = 1u << 15, // have coment string at end
     };
 
     // Helpers para empacotar/desempacotar as flags (4 bits tipo, 8 bits formato)
@@ -90,22 +90,22 @@ namespace BTF
     struct Header_s
     {
         uint32_t magic      = MAGIC_NUMBER;
-        uint32_t width      = 1;    /// texture width 
-        uint32_t height     = 1;    /// texture height 
-        uint32_t depth      = 1;
-        uint16_t layers     = 1;
-        uint16_t mips       = 1;
-        uint32_t flags      = 0;
-        uint64_t dataSize   = 0; // 64 bits prevents 4GB file limit (Header total = 32 bytes)
+        uint32_t width      = 1u;
+        uint32_t height     = 1u;
+        uint32_t depth      = 1u;
+        uint16_t layers     = 1u;
+        uint16_t mips       = 1u;
+        uint32_t flags      = 0u;
+        uint64_t dataSize   = 0u; // 64 bits prevents 4GB file limit (Header total = 32 bytes)
     };
     
+    // optional file footer
     struct Footer_s
     {
         /// @brief a hash CRC64 of the pixel buffer, to ensure source integrity
-        uint64_t contentHash;   
+        uint64_t contentHash = 0u;
         // optional comment string legenth
-        uint32_t nameOffset;    
-        uint32_t nameLegent;
+        uint32_t nameLegent = 0u;
     };
 
     #pragma pack(pop)
