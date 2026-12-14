@@ -121,3 +121,9 @@ target_precompile_headers( BTF-Edit
         <iomanip>
     PRIVATE
         "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/source/precompiled.hpp>" )
+
+
+set( TEST_SOURCE ${CMAKE_SOURCE_DIR}/source/TextureTest/OpenGLTest.cpp )
+
+add_executable( BTF-Test ${TEST_SOURCE} )
+target_link_libraries( BTF-Test PUBLIC glm SDL3::SDL3 )
